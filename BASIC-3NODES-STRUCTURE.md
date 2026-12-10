@@ -1,577 +1,285 @@
-# OpenStack Deployment – Core Architecture, Services & Installation Workflow
+# OpenStack Deployment – Core Architecture, Services & Installation Workflow (OurServer Production)
 
-**Learning Document | Production Infrastructure | OpenStack with Docker Containers**
+**Learning & Architecture Document | Production Infrastructure | OpenStack `2025.1` (Epoxy) + Docker + Ceph Squid**
 
 ---
 
 ## 1. Understanding Our OpenStack Deployment
 
-In our company environment, OpenStack services are deployed inside Docker containers across three Virtual Machines (VMs) hosted on an underlying physical server.
+In our **OurServer** production environment, OpenStack services are deployed inside **Docker containers** managed by **Kolla-Ansible** across **6 dedicated servers**, supported by a **OurServer Management (Proxmox)** host that runs our deployment and infrastructure VMs.
 
-Instead of installing every OpenStack service directly on the operating system, we use containerization to isolate and manage individual services.
+Instead of installing every OpenStack service directly onto the host operating system, we use containerization to isolate, manage, and upgrade individual services cleanly.
 
-### 1.1 High-Level Architecture
+### 1.1 High-Level OurServer Architecture
 
 ```text
-                  PHYSICAL SERVER
-             (CPU, RAM, Storage, Network)
-                         |
-          +--------------+--------------+
-          |              |              |
-          v              v              v
-      +-------+      +-------+      +-------+
-      | VM 1  |      | VM 2  |      | VM 3  |
-      +-------+      +-------+      +-------+
-          |              |              |
-          v              v              v
-      +-------+      +-------+      +-------+
-      |Docker |      |Docker |      |Docker |
-      +-------+      +-------+      +-------+
-          |              |              |
-          +--------------+--------------+
-                         |
-                         v
-               OPENSTACK SERVICES
-                         |
-       +-----------------+------------------+
-       |                 |                  |
-       v                 v                  v
-    Keystone           Nova              Neutron
-    Glance             Cinder            Horizon
-       |                 |                  |
-       +-----------------+------------------+
-                         |
-                         v
-              CLOUD INFRASTRUCTURE
+                OurServer MANAGEMENT SERVER (Proxmox)
+      [ dev-openstack (VMID 107) | Billing | DNS | OpenVPN | Nexus ]
+                                |
+                    (Kolla-Ansible Deployment)
+                                |
+        +-----------------------+-----------------------+
+        |                                               |
+        v                                               v
++-------------------------------------+   +---------------------------------------+
+|  OPENSTACK CONTROL & NETWORK PLANE  |   |  HYPERCONVERGED COMPUTE + CEPH LAYER  |
+|   TheOurServer1 | TheOurServer2 | TheOurServer3 |   |    TheOurServer4 | TheOurServer5 | TheOurServer6  |
++-------------------------------------+   +---------------------------------------+
+|  Docker (Kolla-Ansible Managed)     |   |  Docker (Kolla-Ansible + cephadm)     |
+|  - Keystone, Glance, Horizon        |   |  - OpenStack: nova_compute (KVM),     |
+|  - Nova API / Scheduler / Conductor |   |    nova_libvirt, OVS, Masakari        |
+|  - Neutron Server / L3 / DHCP / OVS |   |  - Ceph Squid (19.2.3):               |
+|  - Cinder API / Volume, Trove,      |   |    3 MONs, 3 MGRs, 3 RGWs,            |
+|    Octavia, Magnum, Heat, Barbican  |   |    6 SSD OSDs (osd.0 – osd.5)         |
+|  - MariaDB Galera + ProxySQL        |   |                                       |
+|  - RabbitMQ, Memcached, HAProxy,    |   |  * Hosts live customer VMs & all      |
+|    Keepalived (VIP: 10.xx.xx.xx)   |   |    persistent Ceph RBD storage pools  |
++-------------------------------------+   +---------------------------------------+
 ```
 
-**Important:** Three VMs do not automatically mean one controller, one compute and one storage node. Their actual roles depend on the deployment inventory and configuration.
+**Important Role Boundary:**
+* **`TheOurServer1`, `TheOurServer2`, `TheOurServer3` (The Brain):** Run OpenStack control-plane APIs, databases, message queues, and HA virtual routers. They host **zero customer VMs** and **zero Ceph OSDs**. They back each other up via Keepalived VIP (`10.xx.xx.xx`).
+* **`TheOurServer4`, `TheOurServer5`, `TheOurServer6` (The Muscle + Warehouse):** Hyperconverged servers running both **OpenStack Compute** (KVM/libvirt) and **Ceph Storage** (`cephadm`). They back each other up via VM live-migration / Masakari and 3-way Ceph data replication.
 
 ---
 
-## 2. Understanding the Deployment Technologies
+## 2. Understanding the Deployment Technologies (Verified Stack)
 
-Our deployment uses multiple technologies, each responsible for a different part of the process.
+Our deployment combines multiple technologies, each responsible for a distinct layer of the cloud:
 
-| Technology | Responsibility |
-|---|---|
-| OpenStack | Provides cloud infrastructure and services |
-| Kolla | Provides containerized OpenStack services |
-| Ansible | Automates configuration and deployment |
-| Kolla-Ansible | Deploys and manages OpenStack services |
-| Docker | Runs services inside containers |
-| Linux | Provides the underlying operating system |
+| Technology | Verified Version / Details on OurServer | Responsibility |
+| :--- | :--- | :--- |
+| **Linux (Host OS)** | Ubuntu `24.04.2` / `24.04.4 LTS` (Noble) | Underlying operating system on `TheOurServer1`–`6` |
+| **Docker** | Docker `29.4.0` (`docker-ce` + `containerd`) | Runs OpenStack and Ceph services inside isolated containers |
+| **OpenStack** | `2025.1` (Epoxy, `2025.1-ubuntu-noble` tags) | Provides the cloud infrastructure and APIs (Region: `in-north-1`, AZ: `in-north-az1`) |
+| **Kolla** | Containerized OpenStack images & configs | Supplies pre-built OpenStack service images and config templates |
+| **Ansible** | Automation engine | Executes automated deployment tasks across all 6 servers |
+| **Kolla-Ansible** | Orchestrator (run from `dev-openstack`) | Deploys, configures, and upgrades OpenStack containers |
+| **Ceph (`cephadm`)** | Ceph Squid `19.2.3` (`ceph orch`) | Containerized distributed block (`RBD`) and object (`RGW`) storage on `TheOurServer4`–`6` |
 
-### 2.1 What is Kolla-Ansible?
+### 2.1 How Kolla-Ansible & `cephadm` Work Together
 
-Kolla-Ansible is a deployment tool used to deploy and manage OpenStack services inside containers.
+* **Kolla-Ansible** automates the deployment and configuration of all **OpenStack** containers across `TheOurServer1`–`6`.
+* **`cephadm` (`ceph orch`)** automates the deployment and lifecycle of all **Ceph** containers (MON, MGR, RGW, OSDs) across `TheOurServer4`–`6` (with `TheOurServer4` holding the `_admin` label and `ceph-common` CLI).
+* **Docker** runs the deployed containers on every host.
 
-It simplifies the deployment of multiple OpenStack services by automating their installation, configuration and management.
-
-**How the components work together:**
-
-- **Kolla:** Provides containerized OpenStack service images and configuration.
-- **Ansible:** Executes automated deployment tasks across multiple servers.
-- **Docker:** Runs the OpenStack services as containers.
-- **OpenStack:** Provides the actual cloud computing platform.
-
-> **Remember:** Kolla-Ansible automates the deployment process, while Docker runs the deployed services.
+> **Remember:** Kolla-Ansible manages OpenStack containers, `cephadm` manages Ceph containers, and Docker is the engine running both.
 
 ---
 
-## 3. Core OpenStack Services
+## 3. Core & Extended OpenStack Services on OurServer
 
-Before deploying OpenStack, we need to understand its main services and their responsibilities.
+### 3.1 Infrastructure and Supporting Services (`TheOurServer1`–`3`)
 
-### 3.1 Infrastructure and Supporting Services
+1. **RabbitMQ (Port `5672`) – Message Queue:** Enables asynchronous RPC communication and agent heartbeats between OpenStack services (for example, `neutron-server` talking to `neutron-l3-agent`, or `nova-api` talking to `nova-compute`).
+2. **MariaDB Galera + ProxySQL – Database:** Stores persistent cloud state (users, projects, VM metadata, networks, volume records) replicated across all three controllers.
+3. **Memcached – Caching:** Stores frequently accessed temporary tokens and data in RAM to reduce database load.
+4. **HAProxy – Load Balancer:** Distributes incoming API requests across backend controller containers (Internal VIP `http://10.xx.xx.xx:<port>`, Public `https://api.TheOurServer.com:<port>`).
+5. **Keepalived – High Availability:** Maintains the shared Virtual IP (`10.xx.xx.xx`) across `TheOurServer1`–`3` and handles active/standby failover for Neutron HA routers.
 
-#### 1. RabbitMQ – Message Queue
+### 3.2 Core OpenStack Services
 
-**Purpose:** Enables communication between different OpenStack services.
+| Service | Full Name / Purpose | Responsibility on OurServer |
+| :--- | :--- | :--- |
+| **Keystone** | Identity Service | Authentication, authorization, domains/projects, and the service catalog |
+| **Glance** | Image Service | Stores VM OS images (`qcow2` and Ceph-optimized `raw`) in Ceph's `images` pool |
+| **Nova** | Compute Service | Manages VM lifecycle on `TheOurServer4`–`6` via KVM/libvirt (ephemeral disks in Ceph's `vms` pool) |
+| **Placement** | Resource Tracker | Tracks available vCPU, RAM, and disk capacity across compute nodes |
+| **Neutron** | Networking Service | Manages external `Public1` network, tenant VXLANs, Security Groups, Floating IPs, and HA routers |
+| **Cinder** | Block Storage | Manages persistent RBD volumes (`SSD-GP1` / `rbd-1`) in Ceph's `volumes` pool (`cinder-ha-cluster@rbd-1`) |
+| **Horizon** | Dashboard | Web-based management interface (alongside OurServer Cloud Console) |
 
-OpenStack services frequently need to communicate with one another. RabbitMQ acts as a message broker that allows services to exchange messages asynchronously.
+### 3.3 Extended Production Services Running on OurServer
 
-**Example:** Nova can send messages through RabbitMQ to coordinate operations with other Nova components.
-
-#### 2. MariaDB – Database
-
-**Purpose:** Stores persistent information required by OpenStack services.
-
-It maintains information such as:
-- Users and project-related records.
-- Instance metadata.
-- Networking information.
-- Service-specific database records.
-
-#### 3. Memcached – Caching
-
-**Purpose:** Stores frequently accessed temporary data in memory.
-
-It helps reduce repeated database queries and improves performance for components that use caching.
-
-#### 4. HAProxy – Load Balancer
-
-**Purpose:** Distributes incoming requests across available service endpoints or backend instances.
-
-#### 5. Keepalived – High Availability
-
-**Purpose:** Helps maintain a Virtual IP (VIP) across highly available nodes.
-
-If one node becomes unavailable, the VIP can move to another eligible node.
-
-#### 6. etcd – Distributed Key-Value Store
-
-**Purpose:** Provides distributed coordination and state storage for components that use it.
+In addition to the core 6 services, OurServer runs several enterprise OpenStack services:
+* **Octavia (LBaaS):** Provisions HAProxy Load Balancer VMs (`amphora-*`) on `lb-mgmt-net`.
+* **Trove (DBaaS):** Provisions managed MySQL/MariaDB database VMs on `DBaaS-Net` (using custom local images `OurServer-trove-*:patched-mysql84-v1`).
+* **Magnum:** Container / Kubernetes cluster orchestration (using `K8S-Network`).
+* **Masakari:** Instance High Availability (monitors `TheOurServer4`–`6` and evacuates VMs if a compute host fails).
+* **Heat, Barbican & Aodh:** Orchestration templates, secrets/key management, and telemetry alarming.
 
 ---
 
-### 3.2 Main OpenStack Services
+## 4. Storage & Networking Architecture (Verified OurServer Layout)
 
-| Service | Full Name / Purpose | Responsibility |
-|---|---|---|
-| Keystone | Identity Service | Authentication and authorization |
-| Glance | Image Service | Manages VM images |
-| Nova | Compute Service | Manages VM lifecycle |
-| Neutron | Networking Service | Manages networks and connectivity |
-| Cinder | Block Storage | Manages persistent volumes |
-| Horizon | Dashboard | Web-based management interface |
-
-#### Keystone – Identity Service
-
-- Manages users, projects and roles.
-- Authenticates users.
-- Provides authorization.
-- Maintains the service catalog.
-
-**Example:** When we log in to Horizon, Keystone authenticates our credentials.
-
-#### Glance – Image Service
-
-- Manages virtual machine images.
-- Stores image metadata.
-- Makes images available for instance creation.
-
-**Example:** Ubuntu 22.04 and Ubuntu 24.04 images.
-
-#### Nova – Compute Service
-
-- Creates virtual machines.
-- Manages instance lifecycle.
-- Coordinates compute operations.
-- Communicates with hypervisors such as KVM.
-
-**Example:** Creating, stopping, restarting and deleting an instance.
-
-#### Neutron – Networking Service
-
-- Creates networks and subnets.
-- Manages routers.
-- Manages ports.
-- Handles security groups.
-- Supports floating IPs.
-
-**Example:** Assigning a private IP and floating IP to a virtual machine.
-
-#### Cinder – Block Storage
-
-- Creates persistent storage volumes.
-- Attaches volumes to instances.
-- Manages volume lifecycle.
-
-**Example:** Creating a separate 50 GB volume and attaching it to a VM.
-
-#### Horizon – Dashboard
-
-- Provides a graphical web interface.
-- Allows administrators and users to manage OpenStack resources.
-- Communicates with OpenStack APIs.
-
-**Example:** Creating an instance through the Horizon dashboard.
+| Component | Verified OurServer Configuration |
+| :--- | :--- |
+| **Ceph Storage (`TheOurServer4`–`6`)** | Ceph Squid `19.2.3` (`HEALTH_OK`), 3 MONs, 1 Active MGR (`TheOurServer4`) + 2 Standbys, 3 RGWs (port `6780`), 6 SSD OSDs (`osd.0`–`osd.5` on `/dev/sda` & `/dev/sdc`), 3-way replication |
+| **OpenStack ↔ Ceph Pools** | `volumes` (Cinder `SSD-GP1`), `images` (Glance), `vms` (Nova `images_type = rbd`) |
+| **External Network (`Public1`)** | Flat external provider network with two public subnets: `Public1-Subnet1` (`165.99.xx.xx/xx`) and `Public1-Subnet2` (`165.99.xx.xx/xx`) |
+| **Virtual Networking (OVS)** | Open vSwitch (`br-int`, `br-tun`) with VXLAN tenant overlays, Linux Bridge (`qbr*`) hybrid Security Group firewalls, and centralized HA VRRP routers (`qrouter-*`) on `TheOurServer1`–`3` |
+| **Virtualization (`TheOurServer4`–`6`)** | KVM + QEMU managed by `nova_libvirt` (`virsh`) |
 
 ---
 
-## 4. Additional Supporting Components
+## 5. OpenStack Deployment – Step-by-Step Workflow (Kolla-Ansible)
 
-| Component | Responsibility |
-|---|---|
-| Open vSwitch | Provides virtual networking and switching |
-| Ceph | Distributed storage system |
-| Libvirt | Interfaces with virtualization technologies |
-| KVM | Hardware-assisted virtualization |
-| HAProxy | Load balancing |
-| Keepalived | VIP failover |
-| Memcached | Caching |
-| etcd | Distributed coordination for components that use it |
+This is the standard Kolla-Ansible deployment workflow used to build and manage our cluster from the deployment VM (**`dev-openstack`** on OurServer Management Proxmox):
 
-**Note:** Not every deployment requires every component. The enabled services depend on the architecture and configuration.
+### Step 1: Prepare the Target Servers (`TheOurServer1`–`6`)
+1. Install Ubuntu `24.04 LTS`, set hostnames (`TheOurServer1`–`6`), configure static IPs, DNS, SSH access, and Chrony time sync.
+2. Verify resources (`cat /etc/os-release`, `hostnamectl`, `ip addr`, `free -h`, `df -h`).
 
----
+### Step 2: Prepare the Deployment Machine (`dev-openstack`)
+Install Python, `pip`, `ansible`, and `kolla-ansible` inside a dedicated virtual environment on the deployment VM so it can orchestrate all 6 servers over SSH.
 
-## 5. OpenStack Deployment – Step-by-Step Workflow
-
-The following is a general Kolla-Ansible deployment workflow.
-
-### Step 1: Prepare the Three Virtual Machines
-
-First, prepare the underlying infrastructure.
-
-Tasks:
-
-1. Install a supported Linux operating system.
-2. Configure hostnames.
-3. Configure static IP addresses.
-4. Configure DNS and network connectivity.
-5. Configure SSH access between the deployment machine and nodes.
-6. Configure time synchronization.
-7. Verify CPU, RAM and storage availability.
-
-**Important checks:**
-
-```bash
-# Check operating system
-cat /etc/os-release
-
-# Check hostname
-hostnamectl
-
-# Check IP addresses
-ip addr
-
-# Check available memory
-free -h
-
-# Check disk space
-df -h
-
-# Check network connectivity
-ping <other-node-ip>
-```
-
-### Step 2: Prepare the Deployment Machine
-
-Select the machine from which we will execute the deployment.
-
-Install the required tools:
-
-- Python
-- pip
-- Ansible
-- Kolla-Ansible
-- Required Python dependencies
-
-The deployment machine communicates with the three VMs and executes Ansible playbooks.
-
-### Step 3: Configure Ansible Inventory
-
-Ansible inventory defines which machines are part of the OpenStack deployment and their respective roles.
-
-Example:
+### Step 3: Configure Ansible Inventory (`multinode`)
+The Ansible inventory maps each OurServer server to its exact role:
 
 ```ini
 [control]
-vm1
-vm2
-
-[compute]
-vm2
-vm3
+TheOurServer1
+TheOurServer2
+TheOurServer3
 
 [network]
-vm1
+TheOurServer1
+TheOurServer2
+TheOurServer3
 
-[monitoring]
-vm1
+[compute]
+TheOurServer4
+TheOurServer5
+TheOurServer6
+
+# [Note: Exact [storage] and [monitoring] groups to be verified in /etc/kolla/multinode on dev-openstack]
 ```
 
-**Important:** This is only an illustrative inventory. We must use the actual architecture and role assignments from our company deployment.
-
-### Step 4: Configure Kolla-Ansible
-
-Kolla-Ansible maintains its deployment configuration under:
+### Step 4: Configure Kolla-Ansible (`/etc/kolla/`)
 
 ```text
 /etc/kolla/
-│
-├── globals.yml
-├── passwords.yml
-├── admin-openrc.sh
-│
-└── config/
+├── globals.yml        # Main deployment config (release, VIPs, interfaces, enabled services)
+├── passwords.yml      # Auto-generated service credentials
+├── admin-openrc.sh    # Admin OpenStack CLI environment file
+└── config/            # Service-specific overrides (e.g., Ceph keyrings, nova-compute.conf)
 ```
 
-**Important configuration files:**
-
-| File | Purpose |
-|---|---|
-| globals.yml | Main deployment configuration |
-| passwords.yml | Service passwords |
-| admin-openrc.sh | Administrative CLI environment |
-| config/ | Additional service-specific configurations |
-
-**globals.yml** contains important configuration such as:
-
-- Network interfaces.
-- Internal and external network configuration.
-- Container image settings.
-- Enabled OpenStack services.
-- Deployment-specific options.
-
-### Step 5: Bootstrap the Servers
-
-Command:
+### Step 5–8: Bootstrap, Prechecks, Deploy & Post-Deploy
 
 ```bash
+# 1. Prepare host OS dependencies and Docker on all 6 nodes
 kolla-ansible -i multinode bootstrap-servers
-```
 
-Purpose:
-
-- Prepares the target servers.
-- Configures required dependencies.
-- Performs host-level preparation.
-
-### Step 6: Run Pre-Deployment Checks
-
-Command:
-
-```bash
+# 2. Validate network, ports, VIPs, and prerequisites (read-only check)
 kolla-ansible -i multinode prechecks
-```
 
-Purpose:
-
-- Checks node connectivity.
-- Validates configuration.
-- Verifies deployment prerequisites.
-- Identifies potential issues before deployment.
-
-### Step 7: Deploy OpenStack
-
-Command:
-
-```bash
+# 3. Pull container images, render configs, and start all OpenStack containers
 kolla-ansible -i multinode deploy
-```
 
-This is the main deployment operation.
-
-Kolla-Ansible:
-
-1. Pulls the required container images.
-2. Generates service configurations.
-3. Creates and configures containers.
-4. Configures service communication.
-5. Starts the required OpenStack services.
-
-### Step 8: Run Post-Deployment Tasks
-
-Command:
-
-```bash
+# 4. Generate admin-openrc.sh for CLI access
 kolla-ansible -i multinode post-deploy
 ```
 
-Purpose:
-
-- Performs post-deployment configuration.
-- Generates the administrative OpenStack CLI environment file.
-
-### Step 9: Verify the Deployment
-
-Check running Docker containers:
+### Step 9: Verify the Deployment (On `TheOurServer1`)
 
 ```bash
-docker ps
-```
-
-Load administrative credentials:
-
-```bash
+source /opt/osp/bin/activate
 source /etc/kolla/admin-openrc.sh
-```
-
-Check OpenStack services:
-
-```bash
-openstack service list
-
-openstack endpoint list
-
 openstack compute service list
+openstack network agent list
+openstack volume service list
 ```
-
-The expected result is that the deployed services and their endpoints are available and functioning.
 
 ---
 
 ## 6. How OpenStack Services Communicate
 
-Let's understand what happens when we create a virtual machine through Horizon.
-
-### Example: Creating an Ubuntu Virtual Machine
+### Example: Creating an Ubuntu Virtual Machine on OurServer
 
 ```text
-                 USER
-                   |
-                   v
-                HORIZON
-                   |
-                   v
-                KEYSTONE
-          Authentication and Access
-                   |
-                   v
-                 NOVA
-          Instance Creation Request
-                   |
-          +--------+---------+
-          |                  |
-          v                  v
-       RABBITMQ            MARIADB
-    Message Broker       Database
-          |                  |
-          +--------+---------+
-                   |
-          +--------+---------+
-          |                  |
-          v                  v
-        GLANCE             NEUTRON
-     VM Image             Networking
-          |                  |
-          +--------+---------+
-                   |
-                   v
-              COMPUTE NODE
-                   |
-                   v
-                  KVM
-                   |
-                   v
-             RUNNING VM
+                 USER (Horizon / OurServer Console / CLI)
+                                  |
+                                  v
+                       KEYSTONE (Auth & Token)
+                                  |
+                                  v
+                      NOVA (Instance Request)
+                                  |
+                  +---------------+---------------+
+                  |                               |
+                  v                               v
+        RABBITMQ (Port 5672)             MARIADB + PROXYSQL
+      (Async RPC & Heartbeats)          (Persistent DB State)
+                  |                               |
+                  +---------------+---------------+
+                                  |
+          +-----------------------+-----------------------+
+          |                       |                       |
+          v                       v                       v
+       GLANCE                  CINDER                  NEUTRON
+   (OS Image in Ceph)     (SSD-GP1 RBD Disk)    (VXLAN + HA Router + FIP)
+          |                       |                       |
+          +-----------------------+-----------------------+
+                                  |
+                                  v
+                 COMPUTE NODE (TheOurServer4 / 5 / 6)
+                     nova_libvirt -> KVM/QEMU
+                                  |
+                                  v
+                            RUNNING VM
 ```
 
-**Simplified logical flow:** The actual internal communication is more complex and involves multiple Nova components, agents, API calls and asynchronous messages.
-
-### Role of RabbitMQ and MariaDB
-
-**RabbitMQ:**
-- Carries messages between distributed service components.
-- Supports asynchronous communication.
-- Helps coordinate operations.
-
-**MariaDB:**
-- Stores persistent service information.
-- Maintains database records.
-- Allows services to retrieve and update their data.
-
-> RabbitMQ is responsible for message communication, whereas MariaDB is responsible for persistent database storage. They perform different roles.
+> **Key Distinction:** **RabbitMQ** is the live walkie-talkie network carrying RPC commands and agent heartbeats (if an agent drops port `5672`, OpenStack marks it `XXX`), whereas **MariaDB** is the permanent filing cabinet storing database records.
 
 ---
 
-## 7. Practical Verification – Our Company Environment
+## 7. Practical Read-Only Verification – OurServer Production
 
-Before assuming that our company followed this exact workflow, we should inspect the three VMs.
+Use these **100% read-only** commands to inspect the live OurServer cluster safely:
 
-### Command 1: Check Operating System
-
+### On Controller 1 (`TheOurServer1`)
 ```bash
-cat /etc/os-release
+# 1. Check OS & Docker version
+cat /etc/os-release | grep PRETTY_NAME && sudo docker --version
+
+# 2. Check running OpenStack containers & health
+sudo docker ps --format "table {{.Names}}\t{{.Image}}\t{{.Status}}"
+
+# 3. Check OpenStack control plane, network agents, and storage services
+source /opt/osp/bin/activate && source /etc/kolla/admin-openrc.sh
+openstack compute service list
+openstack network agent list
+openstack volume service list
 ```
 
-### Command 2: Check Docker Version
-
+### On Compute + Ceph Admin Node (`TheOurServer4`)
 ```bash
-docker --version
+# 1. Check Ceph cluster health & OSD status
+sudo ceph -s && sudo ceph orch host ls
+
+# 2. Check running Compute & Ceph containers
+sudo docker ps --format "table {{.Names}}\t{{.Status}}"
 ```
 
-### Command 3: List Running Containers
-
+### On OurServer Management Deployer (`dev-openstack` — Pending Verification)
 ```bash
-docker ps
-```
-
-### Command 4: Check Kolla Configuration
-
-```bash
-ls -lah /etc/kolla/
-```
-
-### Command 5: Check Ansible Version
-
-```bash
-ansible --version
-```
-
-### Command 6: Check Kolla-Ansible Version
-
-```bash
+# Check Kolla-Ansible version, inventory, and globals.yml
 kolla-ansible --version
+grep -Ev '^\s*#|^\s*$' /etc/kolla/globals.yml
 ```
-
-**Important:** Kolla-Ansible may be installed only on the deployment machine. Its absence from a controller or compute VM does not prove that Kolla-Ansible was not used.
-
-### What We Need to Identify
-
-| Verification | What We Want to Know |
-|---|---|
-| Docker containers | Which OpenStack services are running? |
-| Hostnames | What are the three node names? |
-| IP addresses | How are the nodes connected? |
-| Kolla configuration | Is Kolla-Ansible being used? |
-| Ansible inventory | Which roles are assigned to each VM? |
-| RabbitMQ | Where is the message broker running? |
-| MariaDB | Where is the database running? |
-| Nova | Which nodes provide compute resources? |
-| Neutron | How is networking distributed? |
-| Ceph | Is distributed storage integrated? |
 
 ---
 
 ## 8. Important Concepts to Remember
 
 | Concept | Meaning |
-|---|---|
-| Controller Node | Runs central OpenStack control services |
-| Compute Node | Runs virtual machine workloads |
-| Network Node | Handles networking functions, depending on architecture |
-| Storage Node | Provides storage resources |
-| Container | Isolated environment running an application or service |
-| Message Queue | Enables asynchronous communication |
-| Database | Stores persistent application information |
-| API Endpoint | Entry point through which services are accessed |
-| VIP | Virtual IP used for high availability |
-| Hypervisor | Software responsible for running virtual machines |
-| Kolla-Ansible | Automates OpenStack deployment and management |
+| :--- | :--- |
+| **Controller Node (`TheOurServer1`–`3`)** | Runs central OpenStack APIs, databases, RabbitMQ, and HA virtual routers |
+| **Hyperconverged Node (`TheOurServer4`–`6`)** | Runs both OpenStack Compute (`nova_compute` / KVM) and Ceph Storage (`ceph-osd`) on the same physical server |
+| **Kolla-Ansible** | Automates OpenStack container deployment, configuration, and rolling upgrades |
+| **`cephadm` (`ceph orch`)** | Ceph's built-in container orchestrator running inside `ceph-mgr` |
+| **VIP (`10.xx.xx.xx`)** | Virtual IP managed by Keepalived for High Availability across controllers |
+| **HA Router (`qrouter-*`)** | Active/standby virtual router using Keepalived/VRRP across `TheOurServer1`–`3` |
+| **RBD (`SSD-GP1`)** | Ceph RADOS Block Device — network-attached virtual hard drives for VMs |
 
 ---
 
-## 9. Our Immediate Learning and Verification Plan
+## 9. OurServer Verification & Documentation Tracker
 
-We should not start changing production configurations immediately. First, we need to understand the existing deployment.
-
-- [ ] Identify all three VM hostnames.
-- [ ] Record their IP addresses.
-- [ ] Check Docker installation on each VM.
-- [ ] Collect `docker ps` output from each VM.
-- [ ] Identify RabbitMQ containers.
-- [ ] Identify MariaDB containers.
-- [ ] Identify Keystone, Nova and Neutron containers.
-- [ ] Identify the deployment framework.
-- [ ] Inspect the Ansible inventory.
-- [ ] Understand the actual node roles.
-- [ ] Confirm whether Ceph is integrated.
-
-### Final Objective
-
-By completing these checks, we should be able to explain:
-
-1. How OpenStack was deployed in our company.
-2. Why we use Docker containers.
-3. Why RabbitMQ and MariaDB are required.
-4. How the three VMs participate in the deployment.
-5. How the main OpenStack services communicate.
-6. How we verify whether the deployment is healthy.
-
----
-
-**Learning Principle:** Understand the existing production architecture first, verify every component, and only then move towards deployment, configuration and troubleshooting.
+- [x] Identify all 6 production hostnames (`TheOurServer1`–`6`) and OurServer Management Proxmox host.
+- [x] Confirm OS (`Ubuntu 24.04 LTS`), Docker (`29.4.0`), OpenStack (`2025.1` Epoxy), and Ceph (`19.2.3` Squid).
+- [x] Verify RabbitMQ, MariaDB + ProxySQL, HAProxy, Keepalived, and all core/extended OpenStack containers on `TheOurServer1`–`3`.
+- [x] Verify hyperconverged Compute (`nova_compute` / `nova_libvirt` / OVS) and Ceph (3 MONs, 3 MGRs, 3 RGWs, 6 SSD OSDs) on `TheOurServer4`–`6`.
+- [x] Verify external IP pools (`Public1-Subnet1` & `Public1-Subnet2`) and Neutron HA router topology.
+- [ ] Verify exact `kolla-ansible` version, `/etc/kolla/multinode`, and `/etc/kolla/globals.yml` inside `dev-openstack` (VMID `107`).
