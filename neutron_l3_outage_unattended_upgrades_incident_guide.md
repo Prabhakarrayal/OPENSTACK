@@ -1,4 +1,4 @@
-# server Production Incident Guide: `neutron-l3-agent` Outage & `unattended-upgrades`
+# Server Production Incident Guide: `neutron-l3-agent` Outage & `unattended-upgrades`
 
 **Cluster:** server Production (OpenStack `2025.1` Epoxy — Controllers `theserver1`–`3`, Computes `theserver4`–`6`, Staging/Deployer `dev-openstack`)
 
