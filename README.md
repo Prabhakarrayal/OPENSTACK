@@ -1,7 +1,7 @@
 # OPENSTACK-BASICS (Navigate through below links only ;))
 ---
 - ## OVERVIEW OF CLUSTER
-  - **CLICK HERE TO >>>> [SEE HA 3 NODE OPENSTACK CLUSTER WITH CEPH](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/BASIC-3NODES-STRUCTURE.md)**
+  - **CLICK HERE TO >>>> [SEE 3 NODE OPENSTACK HA CLUSTER WITH CEPH](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/BASIC-3NODES-STRUCTURE.md)**
 ---
 - ## TASKS IN OPENSTACK
    - **CLICK HERE TO >>>> [CRETE A SYSTEM WIDE READ ONLY USER - SHOULD BE MADE FROM CLI ONLY](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/openstack_global_read_only_admin_guide.md)**
