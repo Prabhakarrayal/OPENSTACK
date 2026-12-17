@@ -337,7 +337,7 @@ scp /tmp/win2022-golden-25g.raw ubuntu@<CONTROLLER_IP>:/home/ubuntu/
 ## **8. Phase 5: Upload to OpenStack Glance (Private First)**
 
 ```
-# Where to run: OpenStack Controller (e.g., thewahda1) | User: root (osp venv) | Path: /root
+# Where to run: OpenStack Controller (e.g., theserver1) | User: root (osp venv) | Path: /root
 source /opt/osp/bin/activate
 source /etc/kolla/admin-openrc.sh
 
@@ -419,7 +419,7 @@ ping -n 3 google.com
   * *Fix If Needed (Live—No VM Reboot Needed):* Run on the OpenStack Controller if you want to create a New Router Otherwise Leave:
 
     ```
-    # Where to run: OpenStack Controller (e.g., thewahda1) | User: root (osp venv) | Path: /root
+    # Where to run: OpenStack Controller (e.g., theserver1) | User: root (osp venv) | Path: /root
     openstack router create admin-router
     openstack router set --external-gateway Public1 admin-router
     openstack router add subnet admin-router <TEST_SUBNET_ID>
@@ -432,7 +432,7 @@ ping -n 3 google.com
 ### **Step 6.2: Verify Remote Desktop (RDP) Over a Floating IP**
 
 ```
-# Where to run: OpenStack Controller (e.g., thewahda1) | User: root (osp venv) | Path: /root
+# Where to run: OpenStack Controller (e.g., theserver1) | User: root (osp venv) | Path: /root
 # 1. Create a dedicated RDP security group (keeps 'default' clean)
 openstack security group create win-rdp-test
 openstack security group rule create --proto tcp --dst-port 3389 --remote-ip 0.0.0.0/0 win-rdp-test
@@ -469,7 +469,7 @@ Once all checks pass, publish the image to all projects, lock it against acciden
 ### **Step 7.1: Publish & Protect the Image in Glance**
 
 ```
-# Where to run: OpenStack Controller (e.g., thewahda1) | User: root (osp venv) | Path: /root
+# Where to run: OpenStack Controller (e.g., theserver1) | User: root (osp venv) | Path: /root
 openstack image set --public --protected "Windows-Server-2022-Std-Eval-raw"
 
 # Final sign-off check
@@ -483,7 +483,7 @@ openstack image show "Windows-Server-2022-Std-Eval-raw" \
 ### **Step 7.2: Clean Up Temporary OpenStack Test Resources**
 
 ```
-# Where to run: OpenStack Controller (e.g., thewahda1) | User: root (osp venv) | Path: /root
+# Where to run: OpenStack Controller (e.g., theserver1) | User: root (osp venv) | Path: /root
 # 1. Delete test VM
 openstack server delete <TEST_VM_ID>
 
@@ -500,7 +500,7 @@ openstack router delete admin-router
 ### Step 7.3: Clean Up Local Staging Files and umount if needed for mounted Paths
 
 ```
-# Where to run: OpenStack Controller (e.g., thewahda1) | User: root | Path: /home/ubuntu
+# Where to run: OpenStack Controller (e.g., theserver1) | User: root | Path: /home/ubuntu
 rm -fv /home/ubuntu/win2022-golden-25g.raw
 df -h / /home/ubuntu
 
