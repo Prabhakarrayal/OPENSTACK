@@ -2,6 +2,9 @@
 ---
 - ## OVERVIEW OF CLUSTER
   - **CLICK HERE TO >>>> [SEE 3 NODE OPENSTACK HA CLUSTER WITH CEPH](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/BASIC-3NODES-STRUCTURE.md)**
+ 
+- ## IMAGE CREATION FOR GLANCE
+  - **CLICK HERE TO >>>> [MAKE MICROSOFT WINDOWS 2022 IMAGE(CEPH BACKED)FOR OPENSTACK-GLANCE FOR INSTANCE CREATION](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/windows_server_2022_openstack_ceph_rbd_golden_image_runbook.md)**
 ---
 - ## TASKS IN OPENSTACK
    - **CLICK HERE TO >>>> [CRETE A SYSTEM WIDE READ ONLY USER - SHOULD BE MADE FROM CLI ONLY](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/openstack_global_read_only_admin_guide.md)**
