@@ -1,7 +1,7 @@
 # Windows Server 2022 Golden Image — Master Cheat Sheet (OpenStack & Ceph RBD)
 
 **End-to-End Mental Flow:**
-`Local Ubuntu Laptop (Build + Sysprep)` ➔ `USB Pendrive (.qcow2)` ➔ `Management Host (Convert .qcow2 → .raw + scp + Clean)` ➔ `Controller / thewahda1 (Glance Upload + Test + Clean + Publish)`
+`Local Ubuntu Laptop (Build + Sysprep)` ➔ `USB Pendrive (.qcow2)` ➔ `Management Host (Convert .qcow2 → .raw + scp + Clean)` ➔ `Controller / theserver1 (Glance Upload + Test + Clean + Publish)`
 
 ## **Phase 1: Build, Configure & Seal the Golden VM (Local Ubuntu Laptop)**
 
@@ -26,7 +26,7 @@
 | **3. Copy `.qcow2` to USB & Hash-Verify** | `lsblk -f` *(find USB mount path)*  `cp -v /var/lib/libvirt/images/win2022-golden-25g.qcow2 /media/<user>/USB_DATA/`  `sha256sum /var/lib/libvirt/images/win2022-golden-25g.qcow2 /media/<user>/USB_DATA/win2022-golden-25g.qcow2` | Copying `.qcow2` (\~11 GB) over USB is 2x faster than `.raw` (25 GB); matching SHA-256 hashes guarantee zero USB corruption. | 
 | **4. Safely Unmount & Power Off USB** | `cd ~ && sync`  `udisksctl unmount -b /dev/sdX1 && udisksctl power-off -b /dev/sdX` | Flushes all cached writes to the flash drive and detaches it cleanly so you never corrupt the file or leave stale mounts. | 
 
-## **Phase 3: Convert, Upload to Glance & Clean Up ("DO & UNDO") (`management` ➔ `thewahda1`)**
+## **Phase 3: Convert, Upload to Glance & Clean Up ("DO & UNDO") (`management` ➔ `the1`)**
 
 Every **DO** that creates a mount, staging file, or test resource is paired with its **UNDO** so zero junk stays on any server.
 
@@ -35,12 +35,12 @@ Every **DO** that creates a mount, staging file, or test resource is paired with
 | 1\. \[DO — `management`\]  Mount USB & Verify Hash | `lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT,TRAN && df -h`  `mkdir -p /root/usb_win2022`  `mount -t exfat -o ro /dev/sdX1 /root/usb_win2022`  `echo "<LAPTOP_HASH>  /root/usb_win2022/win2022-golden-25g.qcow2" | sha256sum -c -` | Mounts read-only on a fresh path (avoiding broken `/mnt` mounts) and proves the `.qcow2` survived the USB transfer intact. | 
 | 2\. \[DO — `management`\]  Convert `.qcow2` → `.raw` | `qemu-img convert -p -f qcow2 -O raw /root/usb_win2022/win2022-golden-25g.qcow2 /tmp/win2022-golden-25g.raw` | Ceph RBD requires uncompressed **`raw`** for instant Copy-on-Write (CoW) clones. Writing to RAM-backed `/tmp` is fast and avoids filling root `/`. | 
 | 3\. \[UNDO — `management`\]  Unmount & Remove USB | `cd ~ && umount /root/usb_win2022 && rmdir /root/usb_win2022` *(now physically unplug USB)* | Releases the USB device cleanly so `management` never gets stuck with stacked mounts or `Input/output error`. | 
-| 4\. \[DO — `management`\]  Verify `.raw` & `scp` to `thewahda1` | `ls -l /tmp/win2022-golden-25g.raw && qemu-img info /tmp/win2022-golden-25g.raw`  `sha256sum /tmp/win2022-golden-25g.raw`  `scp -v /tmp/win2022-golden-25g.raw ubuntu@<THEWAHDA1_IP>:/home/ubuntu/` | Confirms exact `26843545600`-byte `raw` format, records the `.raw` checksum, and stages it on Controller 1 for Glance upload. | 
+| 4\. \[DO — `management`\]  Verify `.raw` & `scp` to `theserver1` | `ls -l /tmp/win2022-golden-25g.raw && qemu-img info /tmp/win2022-golden-25g.raw`  `sha256sum /tmp/win2022-golden-25g.raw`  `scp -v /tmp/win2022-golden-25g.raw ubuntu@<THEserver1_IP>:/home/ubuntu/` | Confirms exact `26843545600`-byte `raw` format, records the `.raw` checksum, and stages it on Controller 1 for Glance upload. | 
 | 5\. \[UNDO — `management`\]  Delete Temp `.raw` | `rm -fv /tmp/win2022-golden-25g.raw && df -h /tmp` | Frees the 25 GiB of RAM in `/tmp` immediately—leaves **`management` 100% clean**. | 
-| 6\. \[DO — `thewahda1`\]  Verify Hash & Upload to Glance | `sha256sum /home/ubuntu/win2022-golden-25g.raw`  `source /opt/osp/bin/activate && source /etc/kolla/admin-openrc.sh`  `openstack image create "Windows-Server-2022-Std-Eval-raw" --file /home/ubuntu/win2022-golden-25g.raw --disk-format raw --container-format bare --min-disk 25 --min-ram 4096 --property hw_disk_bus=virtio --property hw_vif_model=virtio --property hw_qemu_guest_agent=yes --property os_type=windows --property os_distro=windows --private` | Streams the verified `.raw` disk straight into Ceph's `images` pool as **`--private`** first so no tenant launches it before your final validation. | 
-| 7\. \[UNDO — `thewahda1`\]  Delete Staging `.raw` | `rm -fv /home/ubuntu/win2022-golden-25g.raw && df -h /` | Frees 25 GiB on Controller 1's root disk. The image now lives **only** inside Glance / Ceph RBD. | 
+| 6\. \[DO — `theserver1`\]  Verify Hash & Upload to Glance | `sha256sum /home/ubuntu/win2022-golden-25g.raw`  `source /opt/osp/bin/activate && source /etc/kolla/admin-openrc.sh`  `openstack image create "Windows-Server-2022-Std-Eval-raw" --file /home/ubuntu/win2022-golden-25g.raw --disk-format raw --container-format bare --min-disk 25 --min-ram 4096 --property hw_disk_bus=virtio --property hw_vif_model=virtio --property hw_qemu_guest_agent=yes --property os_type=windows --property os_distro=windows --private` | Streams the verified `.raw` disk straight into Ceph's `images` pool as **`--private`** first so no tenant launches it before your final validation. | 
+| 7\. \[UNDO — `theserver1`\]  Delete Staging `.raw` | `rm -fv /home/ubuntu/win2022-golden-25g.raw && df -h /` | Frees 25 GiB on Controller 1's root disk. The image now lives **only** inside Glance / Ceph RBD. | 
 | 8\. \[DO — OpenStack\]  Launch & Validate Test VM | Launch 1 private test VM (`40–50 GB` `SSD-GP1` volume, `m1.medium`+), attach router/Floating IP if testing RDP, and check inside Windows:  `wmic logicaldisk get caption,size` & `sc query QEMU-GA` & `ping -n 3 google.com` | Proves end-to-end that OpenStack boots the image cleanly, `C:` auto-expands from 25 GB → 40/50 GB, `QEMU-GA` is running, and internet/RDP work. | 
-| 9\. \[UNDO + FINAL — `thewahda1`\]  Delete Test Infra & Publish | `openstack server delete <TEST_VM_ID>`  `openstack router remove subnet admin-router <SUBNET_ID> && openstack router delete admin-router`  `openstack image set --public --protected "Windows-Server-2022-Std-Eval-raw"` | Deletes temporary test resources, returns scarce `Public1` IPs to the pool, makes the golden image available to all projects, and locks it against accidental deletion. | 
+| 9\. \[UNDO + FINAL — `theserver1`\]  Delete Test Infra & Publish | `openstack server delete <TEST_VM_ID>`  `openstack router remove subnet admin-router <SUBNET_ID> && openstack router delete admin-router`  `openstack image set --public --protected "Windows-Server-2022-Std-Eval-raw"` | Deletes temporary test resources, returns scarce `Public1` IPs to the pool, makes the golden image available to all projects, and locks it against accidental deletion. | 
 
 ## **Bonus: Usable & Helpful Everyday Commands**
 
