@@ -5,7 +5,7 @@
  
 - ## IMAGE CREATION FOR GLANCE
   - **CLICK HERE TO >>>> [MAKE MICROSOFT WINDOWS 2022 IMAGE(CEPH BACKED)FOR OPENSTACK-GLANCE FOR INSTANCE CREATION](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/windows_server_2022_openstack_ceph_rbd_golden_image_runbook.md)**
-    - **CLICK HERE TO >>>> [UNDERSTAND IT IN EASY ORDERED STEPS](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/windows_server_2022_golden_image_master_cheat_sheet.md)**
+    - **CLICK HERE TO >>>> [UNDERSTAND IT IN EASY ORDERED SEQUENTIAL STEPS](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/windows_server_2022_golden_image_master_cheat_sheet.md)**
   
 ---
 - ## TASKS IN OPENSTACK
