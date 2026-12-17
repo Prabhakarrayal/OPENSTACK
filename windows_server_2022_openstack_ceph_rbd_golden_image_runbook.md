@@ -4,7 +4,7 @@ This runbook is a complete, end-to-end guide for building, converting, uploading
 
 It is written in plain English with clear analogies, natural **Checkpoint Pauses**, exact **Host / User / Path** headers above every command, and **Expected vs. Unexpected Output** troubleshooting—so that even someone outside our environment can follow it from scratch and build a rock-solid image.
 
-### TO MAKE THE STEPS MORE UNDERSTANBLE I HAVE MADE A MD(MARKDOWN) TO UNDERSTAND ALL THE THINGS I DID IN A PERFECT SEQUENCE SO THAT IT IS EASY TO UNDERSTAND >>>[CLICK HERE](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/windows_server_2022_golden_image_master_cheat_sheet.md)
+### TO MAKE THE STEPS MORE UNDERSTANDABLE I HAVE MADE A MD(MARKDOWN) OF ALL THE THINGS I DID BUT IN A PERFECT SEQUENCE SO THAT IT IS EASY TO UNDERSTAND >>>> [>>>>>>>> CLICK HERE <<<<<<<<](https://github.com/Prabhakarrayal/OPENSTACK/blob/main/windows_server_2022_golden_image_master_cheat_sheet.md)
 
 ## **1. The Model: What Makes an Image "100% OpenStack-Ready"?**
 
