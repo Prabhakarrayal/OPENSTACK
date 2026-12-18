@@ -26,7 +26,7 @@
 | **3. Copy `.qcow2` to USB & Hash-Verify** | `lsblk -f` *(find USB mount path)*  `cp -v /var/lib/libvirt/images/win2022-golden-25g.qcow2 /media/<user>/USB_DATA/`  `sha256sum /var/lib/libvirt/images/win2022-golden-25g.qcow2 /media/<user>/USB_DATA/win2022-golden-25g.qcow2` | Copying `.qcow2` (\~11 GB) over USB is 2x faster than `.raw` (25 GB); matching SHA-256 hashes guarantee zero USB corruption. | 
 | **4. Safely Unmount & Power Off USB** | `cd ~ && sync`  `udisksctl unmount -b /dev/sdX1 && udisksctl power-off -b /dev/sdX` | Flushes all cached writes to the flash drive and detaches it cleanly so you never corrupt the file or leave stale mounts. | 
 
-## **Phase 3: Convert, Upload to Glance & Clean Up ("DO & UNDO") (`management` ➔ `the1`)**
+## **Phase 3: Convert, Upload to Glance & Clean Up ("DO & UNDO") (`management` ➔ `the Osp Server 1`)**
 
 Every **DO** that creates a mount, staging file, or test resource is paired with its **UNDO** so zero junk stays on any server.
 
